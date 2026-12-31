@@ -48,6 +48,28 @@ const toSizedGif = ({ id, images: { original } }: GiphyGif) => ({
   bytes: Number(original.webp ? original.webp_size : original.size) || Infinity,
 });
 
+const searchPhrase = async (q: string, rating: string, apiKey: string) => {
+  const limit = Number(process.env.API_LIMIT) || 50;
+  const offset = getRandomInt(10) * limit;
+
+  const url = new URL(ENDPOINT);
+  url.searchParams.set("api_key", apiKey);
+  url.searchParams.set("q", q);
+  url.searchParams.set("rating", rating);
+  url.searchParams.set("limit", `${limit}`);
+  url.searchParams.set("offset", `${offset}`);
+
+  const found = await request(url);
+
+  if (offset > 0 && found.length < Math.max(limit - 10, 1)) {
+    // Just show the first gifs found for the search without offset
+    url.searchParams.set("offset", "0");
+    return request(url);
+  }
+
+  return found;
+};
+
 /**
  * Finds gifs in random order. The first gif is a small one, so that it can be
  * shown quickly.
@@ -58,24 +80,26 @@ export const searchGifs = async (q: string, rating?: string) => {
     throw new Error("API Key for giphy has to be defined.");
   }
 
-  const limit = Number(process.env.API_LIMIT) || 50;
   const safeRating =
     rating && RATINGS.includes(rating) ? rating : process.env.RATING || "pg";
-  const offset = getRandomInt(10) * limit;
+  const search = (phrase: string) => searchPhrase(phrase, safeRating, apiKey);
 
-  const url = new URL(ENDPOINT);
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("q", q);
-  url.searchParams.set("rating", safeRating);
-  url.searchParams.set("limit", `${limit}`);
-  url.searchParams.set("offset", `${offset}`);
+  let found = await search(q);
 
-  let found = await request(url);
+  // Giphy treats a list of terms as one phrase, which may not match anything
+  const terms = new Set(
+    q
+      .split(",")
+      .map((term) => term.trim())
+      .filter(Boolean),
+  );
+  if (found.length === 0 && terms.size > 1) {
+    const results = (await Promise.all([...terms].map(search))).flat();
+    found = [...new Map(results.map((gif) => [gif.id, gif])).values()];
+  }
 
-  if (offset > 0 && found.length < limit - 10) {
-    // Just show the first gifs found for the search without offset
-    url.searchParams.set("offset", "0");
-    found = await request(url);
+  if (found.length === 0) {
+    console.warn(`Giphy found no gifs for "${q}" with rating "${safeRating}".`);
   }
 
   const gifs = shuffle(found.map(toSizedGif));
